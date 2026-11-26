@@ -84,3 +84,6 @@ results/    everything the runs produce (not in this repository)
 DEBS 2022 Grand Challenge Data Set: Trading Data, by Infront Financial Technology GmbH.
 https://doi.org/10.5281/zenodo.6382482.
 The data is not included in this repository; `python run_all.py download` fetches it.
+
+## Use Of AI
+The code, tests and scripts were written with an AI assistant (Claude). I ran all experiments on my own PC with the real data, checked the results and wrote the final report.
