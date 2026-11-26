@@ -1,0 +1,238 @@
+\documentclass[sigconf,nonacm]{acmart}
+\settopmatter{printacmref=false, printfolios=true}
+\setcopyright{none}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\newcommand{\RepoURL}{\url{https://github.com/PhaseQubit/trading-trends}} 
+
+\begin{document}
+
+\title{Detecting Trading Trends in Financial Tick Data}
+\subtitle{CS-E4780 Scalable Systems and Data Management --- Course Project}
+
+\author{Kim Korhonen}
+\affiliation{\institution{Aalto University}\country{Finland}}
+\email{kim.korhonen@aalto.fi}
+
+\begin{abstract}
+In this project I built a system that follows a price trend of every stock and index in one week of real market data from Paris, Frankfurt and Amsterdam. The data had 289.1 million events for 5502 symbols. In every five minutes, the system updates a short- and long-term moving average of each symbol's price, and when they cross, it then gives advice on whether you should buy or sell. I noticed that in the data, only a fifth of the events were trades, some trades arrive out of order, and the activity was spread very unevenly over the symbols. After observing those it led me to a pretty simple design: fast file reader that uses all CPU cores, combined with a short Python program that handles the trades one by one. On a normal desktop PC the whole week is processed in 62 seconds and in 99 percent of the cases a result is ready within 42 milliseconds. The dashboard shows trends and the advice.
+\end{abstract}
+
+\maketitle
+
+%=====================================================================
+\section{Introduction}
+Traders follow stocks and indices that are called symbols through market data which is a continuous stream of price quotes and trades from the exchanges. A popular way to spot a trend is to compare two averages of the price. A short-term average reacts quickly to new prices and long-term average moves slowly. When the short-term average goes above the long-term one, the price has probably started to rise and it might be a good moment to buy. Then when it drops below, it could be a good time to sell~\cite{debs2022challenge}. This advice is only good if it is correct and arrives quickly, and it has to be kept up to date for thousands of symbols at once.
+
+
+I used the DEBS 2022 Grand Challenge data set~\cite{debs2022data}. It contains 289.1 million events recorded from 8 to 14 November 2021 for 5502 symbols on three exchanges: Paris, Amsterdam and Frankfurt. Time is cut into 5-minute windows. The first window starts at midnight and the windows don't overlap. For every symbol and window, the Close is the price of the last trade in that window.
+
+\textbf{Query 1} calculates two EMA's for each symbol. EMA is average that gives more weight to recent prices. After each window, the new value is:
+\begin{center}
+new EMA $=$ Close $\times\, a \;+\;$ old EMA $\times\,(1-a)$, \quad with $a = 2/(1+j)$.
+\end{center}
+I used $j=38$ (EMA38) for the short-term average and $j=100$ (EMA100) for the long-term average. Both of them start at 0. A window is calculated as soon as the next window starts.
+
+\textbf{Query 2} gives a when to buy advice when EMA38 was at or below EMA100 in the previous window and is above it now. In the opposite situation it gives sell advice.
+
+
+Section 2 tells us about the data and the design, Section 3 how the system was built, and Section 4 how well it works. The code and the scripts that make every number and figure in this report are at \RepoURL.
+
+%=====================================================================
+\section{System Architecture}\label{sec:arch}
+
+\subsection{What the data looks like}\label{sec:data}
+Before starting to design the system, I studied all 7 daily files. I had four findings that shaped the way the design is done:
+
+Most events are not needed: Each line in the CSV files is one event. Only 20.7\% of the events (59.7m) are trades with a price. Another 27.8\% are price quotes, and 51.5\% are events without useful content. The queries need only 5 of the 39 columns. So it's important to skip unneeded data quicly.
+
+Activity is spread unevenly over the symbols: Figure~\ref{fig:data}a shows the number of events per symbol, busiest first. The busiest 1\% of the symbols make 14\% of all trades, and the busiest 10\% make 55\%. The median symbol trades 10,513 times in the week, and the busiest one 162,385 times. Some symbols never trade at all. So the system must be cheap for quiet symbols and busy symbols must not slow everything down. The exchanges are also uneven.
+
+The events come in bursts: Most events arrive during trading hours on weekdays (Figure~\ref{fig:data}b). The busiest second of the week has 67,056 events. A real-time system must handle this peak.
+
+Some trades arrive out of order: Each trade has two times: when it happened at the exchange and when it arrived in the data. 99\% of the trades arrive at most 10\,ms after they happened. Still 11.5\% of the trades arrive after a trade that happened later. The system needs a clear rule for trades like that.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/dataset.pdf}
+  \caption{The data: (a) number of events per symbol, busiest symbol first; (b) events per second over the week.}
+  \label{fig:data}
+\end{figure}
+
+\subsection{How the system works}
+The system is one pipeline with three parts (Figure~\ref{fig:arch}):
+\begin{itemize}
+\item The reader reads the daily files in time order. It keeps only the columns we need and passes the events on in batches of 50000 rows.
+\item The engine goes through the trades one by one. For each symbol it remembers the last trade in the current window. When a trade from a newer window arrives, the finished window is calculated: the engine updates both EMAs of every symbol that traded (Query~1) and checks if they crossed (Query~2).
+\item The output step keeps the results of the subscribed symbols and saves them to files and the dashboard is built from these files.
+\end{itemize}
+A monitor saves CPU, memory and GPU use, and the engine records how long each window took.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=4mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=8mm},
+  arr/.style={-{Latex[length=1.6mm]}}]
+\node[box] (csv) {CSV files\\(one per day)};
+\node[box, right=of csv] (src) {\textbf{Reader}\\9 of 39 columns,\\all CPU cores};
+\node[box, right=of src] (eng) {\textbf{Engine}\\windows,\\EMAs, advice};
+\node[box, right=of eng] (out) {\textbf{Output}\\subscribed\\symbols only};
+\node[box, below=5mm of eng] (state) {per symbol:\\EMA38, EMA100};
+\node[box, below=5mm of out] (dash) {files +\\dashboard};
+\node[box, below=5mm of src] (mon) {monitor:\\CPU, RAM, GPU};
+\draw[arr] (csv) -- (src);
+\draw[arr] (src) -- node[above]{batches} (eng);
+\draw[arr] (eng) -- (out);
+\draw[arr, <->] (eng) -- (state);
+\draw[arr] (out) -- (dash);
+\end{tikzpicture}
+\caption{The pipeline from the data files to the dashboard.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Design choices}\label{sec:choices}
+System was built as one Python program that runs on one PC, using the Polars library to read the files. I did not use stream processing tools like Kafka or Flink, which would've spread the work over many machines. They are harder to set up and add delay. Also one PC was more than fast enough for this data (Section~\ref{sec:perf}). All data is still kept per symbol, so the work could be split over many machines later.
+
+The reader only reads the 9 columns the queries need and not all 39, because turning text into numbers is the slowest part of the work.
+
+Windows are based on the trading time, not the arrival time, because then the delayed trades would end up in the wrong window. A trade that arrives after its window has already been calculated is counted and skipped. Fixing old results would be complicated and the advice might have already been used.
+
+For each window, the engine only keeps the newest trade of each symbol, because that is all the Close needs. A symbol with no trades in a window keeps the old EMAs so quiet symbols cost pretty much nothing. The reader passes the events on in batches of 50000 rows. Bigger batches are very slow.
+
+%=====================================================================
+\section{Implementation}\label{sec:impl}
+The system is written in Python. The Polars library reads the CSV files, psutil and nvidia-smi measure CPU, memory and GPU use, matplotlib draws the figures and pytest runs the tests. The dashboard is one HTML file with plain JavaScript. All measurements were made on one PC with an AMD Ryzen 5 5600X CPU (6 cores, 12 threads), 32 \, GB of memory and an NVIDIA GeForce RTX 4070 Ti GPU, running Windows 11. No cloud services were used. One command (\texttt{python run\_all.py all}) repeats every measurement. The system is about 380 lines of Python in four files.
+
+\textbf{Reading the events.} The reader reads 9 columns. It turns the date and time text to milliseconds, using the local clock time so that the first window starts at midnight. A row with a trade price is a trade. Quotes and housekeeping events are counted but not used. If a trade has no trading time, then its arrival time is used. Rows with a missing or broken price are skipped.
+
+\textbf{Information about the symbols.} every symbol name already ends with its exchange, for example \texttt{RDSA.NL}~\cite{debs2022data}. We also keep the type of each symbol. The dashboard uses both to filter the symbols.
+
+\textbf{Windows.} The window number of a trade is its time divided by five minutes. When a trade moves the clock to a new window, all finished windows are calculated in order. The batch size only changes how fast results come out, never the results.
+
+\textbf{EMAs and advice.} For each symbol in a finished window the engine calculates the two new EMAs, compares them with the old ones and gives buy or sell advice when they cross. Because both EMAs start at 0, the first window of every symbol always counts as a crossing. The rules say to keep this advice, so we do, but it's marked as ``first window'' and the dashboard hides it. Of the 7778 buy and 3587 sell advice in the week, 6395 are real crossings.
+
+\textbf{Subscriptions and output.} A subscription can be all symbols or a list of symbols. The results of subscribed symbols are saved as files: the EMAs, the advice, the time each window took, and the CPU and memory samples.
+
+\textbf{A speed problem fixed.} My first version was four times slower than expected. It turned out that Python's automatic memory cleaner kept checking the millions of stored results again and again. This data doesn't need it so I turned it off and that one line made the program four times faster.
+
+\textbf{The dashboard} (Figure~\ref{fig:dash}) is the visual part of the project. On the left is a list of symbols with their latest advice, which can be sorted and filtered by exchange. On the right a chart shows the price and both EMAs of the chosen symbol. The background is green while EMA38 is above EMA100 and red when it's below, so every crossing is easy to see and buy and sell advice are marked with arrows. A second chart below counts the advice over all symbols in each window, which shows when the whole market turns.
+
+\begin{figure*}[t]
+  \centering
+  \IfFileExists{figures/dashboard.png}{\includegraphics[width=0.74\textwidth]{figures/dashboard.png}}{\fbox{\parbox{0.9\textwidth}{\centering dashboard screenshot: save it as report/figures/dashboard.png}}}
+  \caption{The dashboard: list of symbols with their latest advice, price and EMAs with trend colours and advice arrows, buy and sell advice over all symbols.}
+  \label{fig:dash}
+\end{figure*}
+
+%=====================================================================
+\section{Performance Evaluation}\label{sec:eval}
+A run uses all 7 days, all exchanges, 12 CPU threads,in batches of 50000 rows and all symbols subscribed. Every setting was a separate run. Speed counts all events read, because all of them must be read. Also Delay is measured for each window.
+
+\subsection{Correctness}
+Correctness was checked in three ways. Nine unit tests compare the results with answers calculated by hand, that covering the EMA formula, buy and sell advice, windows, late trades, quiet windows, subscriptions and the file format. Then a separate checking program written with Python's \texttt{csv} module instead of Polars processed the first 2 days of the data. Both programs produced the same 742685 EMA values and 5016 pieces of advice, with 0 differences. Lastly, in the dashboard every advice arrow is exactly where the background colour changes.
+
+\subsection{Speed and delay}\label{sec:perf}
+The full week is processed in 62 seconds. That is 4668419 events, or 959007 trades, per second, which is 70 times more than the busiest second of the real market. Over 940 windows, the median delay is 9\,ms, 99\% of the windows are ready within 42\,ms and the slowest took 64\,ms. The speed stays the same at the whole run (Figure~\ref{fig:res}).
+
+The batch size affects the delay (Figure~\ref{fig:perf}c--d). With batches of 10000 rows, the median delay is 3\,ms at 4655376 events per second. With 1000000 rows, it is 174\,ms at 4550215 events per second. A window can only be finished after the batch that contains the first trade of the next window has been read. So bigger batches mean longer delays. This is why we use small batches.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/perf.pdf}
+  \caption{a) Speed with more CPU threads; b) run time for more data and for single exchanges; c) speed and d) delay for different batch sizes.}
+  \label{fig:perf}
+\end{figure*}
+
+\subsection{Scalability}\label{sec:scale}
+With 1 thread the system processes 1956789 events per second, and with 12 threads 4668419, which is 2.4 times faster (Figure~\ref{fig:perf}a). After about 4 threads the speed stays the same. The calculations are not the limit: a single exchange takes about as long as all three (Table~\ref{tab:exp}, top). The limit is reading the 25\,GB of CSV files from the disk, which is much slower than memory~\cite{zhao2026lectures}. I think A faster disk or a compact column format instead of text would help more than more CPU cores.
+
+\emph{More data?} The run time grows in a straight line (Figure~\ref{fig:perf}b). Every extra trade costs the same, no matter how many symbols there are. Busy symbol only stores one trade per window, and a quiet symbol only takes one entry in a table. Running a single exchange saves almost no time.
+
+\emph{More subscribers?} All EMAs are calculated anyway, so subscribing to more symbols only adds output rows and some memory so not much work (Table~\ref{tab:exp}).
+
+\emph{More machines.} If one machine were not enough, the symbols could be split over more machines, each running the same engine for its symbols. Measurements show that this is not needed for this data.
+
+\begin{table}[t]
+\caption{Experiments(starting from top): single exchanges, share of subscribed symbols, extra waiting time for late trades, trading time vs. arrival time.}
+\label{tab:exp}
+\footnotesize
+\begin{tabular}{rrrrrr}
+\toprule
+Exchange & Events & Symbols & Time (s) & Events/s & p99 delay (ms) \\
+\midrule
+ETR & 50.8\,M & 2126 & 59.8 & 849869 & 482 \\
+NL & 80.0\,M & 559 & 63.4 & 1261025 & 259 \\
+FR & 158.3\,M & 2285 & 62.8 & 2522497 & 79 \\
+all & 289.1\,M & 4970 & 61.9 & 4668419 & 42 \\
+\bottomrule
+\end{tabular}\\[3pt]
+\begin{tabular}{rrrr}
+\toprule
+Subscribed share & EMA rows saved & Events/s & Memory (MB) \\
+\midrule
+0.01 & 16919 & 4390701 & 771 \\
+0.1 & 190663 & 4460180 & 769 \\
+0.5 & 958735 & 4439532 & 788 \\
+1.0 & 1853081 & 4668419 & 2,011 \\
+\bottomrule
+\end{tabular}\\[3pt]
+\begin{tabular}{rrrr}
+\toprule
+Wait for late trades (s) & Trades skipped & Share & p99 delay (ms) \\
+\midrule
+0 & 4899 & 0.008\% & 42 \\
+1 & 4308 & 0.007\% & 50 \\
+10 & 4308 & 0.007\% & 46 \\
+60 & 4308 & 0.007\% & 48 \\
+\bottomrule
+\end{tabular}\\[3pt]
+\begin{tabular}{rrr}
+\toprule
+Time used & Trades skipped & p99 delay (ms) \\
+\midrule
+trading time & 4899 & 42 \\
+system time & 4702 & 49 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Late trades}\label{sec:late}
+4899 trades arrive after their window was calculated and are skipped (Table~\ref{tab:exp}, third part). So although 11.5\% of the trades arrive out of order, almost all of them still make it in time. Waiting 1 second keeps 591 more trades, but waiting longer doesn't help and every extra second of waiting delays all results. So we use the trading time without extra waiting.
+
+\subsection{Resource use}
+Figure~\ref{fig:res} shows the main run. The program used 380\,\% CPU on average, where 100\,\% means one fully busy thread. Memory stays at about 700\,MB during the run because the engine only keeps the newest trade for the open windows and two numbers per symbol. The short jump at the end, up to 2011\,MB, is when the stored results are turned into tables and saved. The GPU was not used. The work is reading text and sending this data to the GPU would take longer than the work itself.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/resources.pdf}
+  \caption{Main run: events processed, CPU use (dashed: all threads busy), memory and GPU use over time.}
+  \label{fig:res}
+\end{figure}
+
+%=====================================================================
+\section{Conclusion}
+I think studying the data before designing anything was the most important thing in this project. It showed that most events are not needed and that a few symbols do most of the trading and that some trades arrive late. So I decided to a simple design: a fast reader that uses all CPU cores and a Python engine that handles the trades one by one and only works for symbols that actually trade. The system processes the whole week in 62 seconds and gives 99\% of its results within 42\,ms. More CPU threads help until reading the files becomes the limit, and small batches make results arrive sooner without slowing the system down. If I continued the project I would replay the data at real-time speed, send the advice to subscribers as soon as it's ready and split the work over several machines for bigger datasets.
+
+%=====================================================================
+\section{Individual Contribution}
+I did the project alone with AI.
+
+The most important design decisions were running everything as one program on one machine, after I knew that one machine has plenty of potential, and using the trading time with a clear rule for late trades(count and skip), so that advice never has to be taken back.
+
+The most challenging parts was trying to understand how the code made by AI worked and how the program should work in this project. Also finding out why the first version was slow and how to get reliable measurements: one run took ten hours because the PC went to sleep and it had to be repeated.
+
+%=====================================================================
+\textbf{My contribution:} 
+The AI wrote the code, and my part was to run it, check it and make it a bit more understandable. I set up everything on my own PC, downloaded the real data and ran all the tests, experiments and the checking program myself. I checked the results and noticed problems. I also chose which figures and tables to keep and wrote the report on a overleaf template. I asked AI to explain every part so I could understand what it did and what something does if I didn't understand it. Working alone meant I had to try to understand the system myself, which was hard but taught me the most.
+
+\section*{Use of AI Tools}
+An AI assistant (Claude, by Anthropic) was used, as the course allows. It was given the project description, the evaluation criteria, the example report and the lecture slides. It wrote the code of the system, the tests, the checking program and the experiment scripts, and made an overleaf template. I checked report text with Claude and Overleaf AI also gave me suggestions on what to write. I ran all code and experiments on my own PC with the real data and checked the results.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}

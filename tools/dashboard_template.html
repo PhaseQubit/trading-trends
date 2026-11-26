@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trend Monitor</title>
+<style>
+:root {
+  --bg: #f6f6f3; --panel: #fcfcfb; --line: #e3e2dc; --ink: #0b0b0b; --ink2: #52514e; --ink3: #8a8984;
+  --close: #9a9993; --ema38: #2a78d6; --ema100: #eb6834;
+  --buy: #008300; --sell: #d03b3a; --bull: rgba(0,131,0,.07); --bear: rgba(208,59,58,.07);
+  --sel: #eaf1fb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121211; --panel: #1a1a19; --line: #2e2e2b; --ink: #f0efec; --ink2: #c3c2b7; --ink3: #8a8984;
+    --close: #77766f; --ema38: #3987e5; --ema100: #d95926;
+    --buy: #3fb950; --sell: #e66767; --bull: rgba(63,185,80,.10); --bear: rgba(230,103,103,.10);
+    --sel: #1f2a38;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 16px 20px 8px; }
+h1 { font-size: 18px; margin: 0 0 2px; font-weight: 650; letter-spacing: -.01em; }
+.sub { color: var(--ink2); font-size: 12px; }
+.kpis { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 20px 12px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 120px; }
+.kpi b { display: block; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.kpi span { color: var(--ink2); font-size: 11px; }
+main { display: grid; grid-template-columns: 340px 1fr; gap: 12px; padding: 0 20px 20px; }
+@media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.board { display: flex; flex-direction: column; max-height: 760px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
+input, select, button { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 5px 8px; }
+input { flex: 1 1 120px; min-width: 0; }
+.list { overflow-y: auto; }
+.row { display: grid; grid-template-columns: 1fr auto 64px; gap: 8px; align-items: center; padding: 7px 10px;
+  border-bottom: 1px solid var(--line); cursor: pointer; }
+.row:hover { background: var(--bg); }
+.row.on { background: var(--sel); }
+.sym { font-weight: 600; }
+.meta { color: var(--ink3); font-size: 11px; }
+.pill { font-size: 11px; font-weight: 650; padding: 2px 6px; border-radius: 10px; white-space: nowrap; }
+.pill.buy { color: var(--buy); background: var(--bull); }
+.pill.sell { color: var(--sell); background: var(--bear); }
+.pill.none { color: var(--ink3); }
+.gap { height: 8px; position: relative; background: var(--bg); border-radius: 4px; }
+.gap i { position: absolute; top: 0; height: 8px; border-radius: 4px; }
+.gap::after { content: ""; position: absolute; left: 50%; top: -2px; height: 12px; width: 1px; background: var(--ink3); }
+.chartwrap { padding: 12px 14px; }
+.title { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.title h2 { font-size: 16px; margin: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; color: var(--ink2); font-size: 12px; }
+.legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 4px; }
+.legend .box { height: 10px; width: 10px; border-radius: 2px; }
+.state { font-size: 12px; color: var(--ink2); margin: 4px 0 6px; }
+svg { display: block; width: 100%; }
+svg text { fill: var(--ink3); font-size: 10px; }
+.axis line, .grid line { stroke: var(--line); }
+#tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); display: none;
+  font-variant-numeric: tabular-nums; z-index: 5; }
+#tip .k { color: var(--ink2); }
+label.tog { color: var(--ink2); font-size: 12px; display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+h3 { font-size: 13px; margin: 14px 0 2px; }
+.note { color: var(--ink3); font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Trend Monitor</h1>
+  <div class="sub">EMA<sub>38</sub> / EMA<sub>100</sub> over 5-minute tumbling windows &middot; breakout advisories (DEBS 2022 trading data)</div>
+</header>
+<div class="kpis" id="kpis"></div>
+<main>
+  <section class="panel board">
+    <div class="controls">
+      <input id="q" placeholder="Search symbol" aria-label="Search symbol">
+      <select id="ex" aria-label="Exchange"><option value="">All exchanges</option><option>FR</option><option>NL</option><option>ETR</option></select>
+      <select id="sort" aria-label="Sort">
+        <option value="recent">Latest signal first</option>
+        <option value="active">Most active</option>
+        <option value="bull">Strongest uptrend</option>
+        <option value="bear">Strongest downtrend</option>
+      </select>
+    </div>
+    <div class="list" id="list" role="listbox" aria-label="Symbols"></div>
+  </section>
+  <section class="panel chartwrap">
+    <div class="title">
+      <h2 id="name"></h2>
+      <div class="legend">
+        <span><i style="background:var(--close)"></i>Close</span>
+        <span><i style="background:var(--ema38)"></i>EMA38</span>
+        <span><i style="background:var(--ema100)"></i>EMA100</span>
+        <span><i class="box" style="background:var(--bull)"></i>EMA38 &gt; EMA100</span>
+        <span><i class="box" style="background:var(--bear)"></i>EMA38 &lt; EMA100</span>
+        <span style="color:var(--buy)">&#9650; buy</span><span style="color:var(--sell)">&#9660; sell</span>
+      </div>
+      <label class="tog"><input type="checkbox" id="warm"> show first-window advisories</label>
+    </div>
+    <div class="state" id="state"></div>
+    <svg id="chart" height="360" role="img" aria-label="Price and EMA chart"></svg>
+    <h3>Market breadth &mdash; advisories per window, all symbols</h3>
+    <div class="note">Bars above the line count buy advisories, below count sell advisories (first-window advisories excluded). Same time axis as above.</div>
+    <svg id="breadth" height="120" role="img" aria-label="Market breadth chart"></svg>
+    <div class="note">Time axis shows only windows with trading activity (nights and the weekend are collapsed); dotted lines mark day boundaries. The price axis is scaled to the close prices, so the EMA warm-up from the initial value 0 enters from below.</div>
+  </section>
+</main>
+<div id="tip"></div>
+<script>
+const D = /*__DATA__*/null;
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const fmtN = n => n >= 1e6 ? (n / 1e6).toFixed(1) + " M" : n >= 1e4 ? (n / 1e3).toFixed(0) + " k" : String(Math.round(n));
+const fmtT = ms => { const d = new Date(ms); return d.toLocaleDateString("en-GB", {weekday: "short", day: "2-digit", month: "short", timeZone: "UTC"}) + " " + d.toISOString().slice(11, 16); };
+const fmtP = v => v >= 100 ? v.toFixed(2) : v >= 1 ? v.toFixed(3) : v.toPrecision(4);
+let cur = null;
+
+// ---- KPIs
+const K = D.kpi;
+$("kpis").innerHTML = [
+  [fmtN(K.events), "events ingested"], [fmtN(K.trades), "trade events"], [K.symbols.toLocaleString(), "symbols"],
+  [K.buy.toLocaleString(), "buy advisories"], [K.sell.toLocaleString(), "sell advisories"],
+  [fmtN(K.throughput) + "/s", "throughput"], [Math.round(K.p99) + " ms", "p99 latency"]
+].map(([v, l]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("");
+
+// ---- signal board
+function renderList() {
+  const q = $("q").value.trim().toUpperCase(), ex = $("ex").value, s = $("sort").value;
+  let rows = D.symbols.filter(r => (!q || r.id.includes(q)) && (!ex || r.ex === ex));
+  const by = {recent: (a, b) => (b.lastT || 0) - (a.lastT || 0), active: (a, b) => b.n - a.n,
+              bull: (a, b) => b.gap - a.gap, bear: (a, b) => a.gap - b.gap}[s];
+  rows.sort(by);
+  const maxGap = Math.max(1e-9, ...D.symbols.map(r => Math.abs(r.gap)));
+  $("list").innerHTML = rows.map(r => {
+    const pill = r.last ? `<span class="pill ${r.last}">${r.last === "buy" ? "&#9650; BUY" : "&#9660; SELL"}</span>`
+                        : `<span class="pill none">no signal</span>`;
+    const w = Math.min(50, Math.abs(r.gap) / maxGap * 50);
+    const bar = `<i style="${r.gap >= 0 ? `left:50%;background:var(--buy)` : `left:${50 - w}%;background:var(--sell)`};width:${w}%"></i>`;
+    return `<div class="row${cur && cur.id === r.id ? " on" : ""}" data-id="${r.id}" role="option">
+      <div><div class="sym">${r.id}</div><div class="meta">${r.type === "I" ? "Index" : "Equity"} &middot; ${r.ncross} crossovers${r.lastT ? " &middot; " + fmtT(r.lastT) : ""}</div></div>
+      ${pill}<div class="gap" title="EMA38 vs EMA100: ${r.gap.toFixed(3)}%">${bar}</div></div>`;
+  }).join("");
+}
+$("list").addEventListener("click", e => { const r = e.target.closest(".row"); if (r) select(r.dataset.id); });
+["q", "ex", "sort"].forEach(id => $(id).addEventListener("input", renderList));
+$("warm").addEventListener("change", () => draw());
+window.addEventListener("resize", () => draw());
+
+// ---- charts
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const N = D.times.length;
+const dayStarts = D.times.map((t, i) => [t, i]).filter(([t], i) => i === 0 || Math.floor(t / 864e5) !== Math.floor(D.times[i - 1] / 864e5));
+function xAxis(svg, X, h, labels) {
+  for (const [t, i] of dayStarts) {
+    el("line", {x1: X(i), x2: X(i), y1: 0, y2: h, stroke: "var(--line)", "stroke-dasharray": "2 3"}, svg);
+    if (labels) el("text", {x: X(i) + 3, y: h + 12}, svg).textContent =
+      new Date(t).toLocaleDateString("en-GB", {weekday: "short", day: "numeric", timeZone: "UTC"});
+  }
+}
+function select(id) { cur = D.symbols.find(s => s.id === id); renderList(); draw(); }
+
+function draw() {
+  if (!cur) return;
+  const r = cur, svg = $("chart"), W = svg.clientWidth || 800, H = 360, L = 56, R = 10, T = 8, B = 22, h = H - T - B;
+  svg.innerHTML = ""; svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  $("name").textContent = r.id;
+  const last = r.x.length - 1, bull = r.s[last] > r.l[last];
+  $("state").innerHTML = `Current state: <b style="color:var(${bull ? "--buy" : "--sell"})">${bull ? "uptrend (EMA38 above EMA100)" : "downtrend (EMA38 below EMA100)"}</b> &middot; last close ${fmtP(r.c[last])} &middot; ${r.n} windows with trades`;
+  const X = i => L + (N > 1 ? i / (N - 1) : 0.5) * (W - L - R);
+  let lo = Math.min(...r.c), hi = Math.max(...r.c); const pad = (hi - lo) * 0.08 || hi * 0.01 || 1; lo -= pad; hi += pad;
+  const Y = v => T + (1 - (v - lo) / (hi - lo)) * h;
+  el("clipPath", {id: "clip"}, svg).appendChild(el("rect", {x: L, y: T, width: W - L - R, height: h}));
+  const g = el("g", {"clip-path": "url(#clip)"}, svg);
+  // trend regime bands
+  for (let k = 0; k < r.x.length; k++) {
+    const x0 = X(r.x[k]), x1 = k + 1 < r.x.length ? X(r.x[k + 1]) : X(r.x[k]) + 2;
+    el("rect", {x: x0, y: T, width: Math.max(0.5, x1 - x0), height: h, fill: r.s[k] > r.l[k] ? "var(--bull)" : "var(--bear)"}, g);
+  }
+  // y grid
+  for (let k = 0; k <= 4; k++) {
+    const v = lo + (hi - lo) * k / 4, y = Y(v);
+    el("line", {x1: L, x2: W - R, y1: y, y2: y, stroke: "var(--line)"}, svg);
+    el("text", {x: L - 6, y: y + 3, "text-anchor": "end"}, svg).textContent = fmtP(v);
+  }
+  xAxis(svg, X, T + h, true);
+  const path = (ys, color, w) => el("path", {d: r.x.map((xi, k) => (k ? "L" : "M") + X(xi).toFixed(1) + "," + Y(ys[k]).toFixed(1)).join(""),
+    fill: "none", stroke: color, "stroke-width": w, "stroke-linejoin": "round"}, g);
+  path(r.c, "var(--close)", 1); path(r.l, "var(--ema100)", 2); path(r.s, "var(--ema38)", 2);
+  // advisories
+  const showWarm = $("warm").checked;
+  for (const [xi, a, warm] of r.adv) {
+    if (warm && !showWarm) continue;
+    const k = r.x.indexOf(xi), x = X(xi), y = Y(r.s[k]), up = a === "buy";
+    const pts = up ? `${x},${y + 4} ${x - 6},${y + 14} ${x + 6},${y + 14}` : `${x},${y - 4} ${x - 6},${y - 14} ${x + 6},${y - 14}`;
+    el("polygon", {points: pts, fill: up ? "var(--buy)" : "var(--sell)", stroke: "var(--panel)", "stroke-width": 1.5}, svg);
+  }
+  // hover layer: crosshair + tooltip
+  const cross = el("line", {y1: T, y2: T + h, stroke: "var(--ink3)", "stroke-width": 1, visibility: "hidden"}, svg);
+  const hit = el("rect", {x: L, y: T, width: W - L - R, height: h, fill: "transparent"}, svg);
+  hit.addEventListener("mousemove", ev => {
+    const box = svg.getBoundingClientRect(), px = (ev.clientX - box.left) * W / box.width;
+    const target = (px - L) / (W - L - R) * (N - 1);
+    let k = 0, best = 1e18;
+    for (let j = 0; j < r.x.length; j++) { const d = Math.abs(r.x[j] - target); if (d < best) { best = d; k = j; } }
+    cross.setAttribute("x1", X(r.x[k])); cross.setAttribute("x2", X(r.x[k])); cross.setAttribute("visibility", "visible");
+    const adv = r.adv.find(a => a[0] === r.x[k]);
+    const tip = $("tip"); tip.style.display = "block";
+    tip.innerHTML = `<b>${fmtT(D.times[r.x[k]])}</b> window<br><span class="k">Close</span> ${fmtP(r.c[k])}<br>
+      <span class="k">EMA38</span> ${fmtP(r.s[k])}<br><span class="k">EMA100</span> ${fmtP(r.l[k])}` +
+      (adv ? `<br><b style="color:var(${adv[1] === "buy" ? "--buy" : "--sell"})">${adv[1] === "buy" ? "&#9650; BUY" : "&#9660; SELL"} advisory</b>${adv[2] ? " (first window)" : ""}` : "");
+    tip.style.left = Math.min(ev.clientX + 14, innerWidth - 190) + "px"; tip.style.top = ev.clientY + 14 + "px";
+  });
+  hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); $("tip").style.display = "none"; });
+  drawBreadth(X, W, L, R);
+}
+
+function drawBreadth(X, W, L, R) {
+  const svg = $("breadth"), H = 120, T = 6, B = 6, h = H - T - B, mid = T + h / 2;
+  svg.innerHTML = ""; svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const b = D.breadth, max = Math.max(1, ...b.buy, ...b.sell);
+  const pos = t => { let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.times[m] <= t) lo = m; else hi = m - 1; } return lo; };
+  xAxis(svg, X, H, false);
+  el("line", {x1: L, x2: W - R, y1: mid, y2: mid, stroke: "var(--ink3)"}, svg);
+  el("text", {x: L - 6, y: T + 8, "text-anchor": "end"}, svg).textContent = max;
+  el("text", {x: L - 6, y: T + h, "text-anchor": "end"}, svg).textContent = max;
+  const bw = Math.max(1, (W - L - R) / N * 0.8);
+  for (let k = 0; k < b.t.length; k++) {
+    const x = X(pos(b.t[k])) - bw / 2;
+    if (b.buy[k]) el("rect", {x, y: mid - b.buy[k] / max * h / 2, width: bw, height: b.buy[k] / max * h / 2, fill: "var(--buy)"}, svg)
+      .appendChild(el("title", {})).textContent = `${fmtT(b.t[k])}: ${b.buy[k]} buy`;
+    if (b.sell[k]) el("rect", {x, y: mid, width: bw, height: b.sell[k] / max * h / 2, fill: "var(--sell)"}, svg)
+      .appendChild(el("title", {})).textContent = `${fmtT(b.t[k])}: ${b.sell[k]} sell`;
+  }
+}
+
+renderList();
+select([...D.symbols].sort((a, b) => b.n - a.n)[0].id);
+</script>
+</body>
+</html>
